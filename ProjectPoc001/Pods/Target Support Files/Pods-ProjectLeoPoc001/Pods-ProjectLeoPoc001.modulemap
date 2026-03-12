@@ -1,0 +1,6 @@
+framework module Pods_ProjectLeoPoc001 {
+  umbrella header "Pods-ProjectLeoPoc001-umbrella.h"
+
+  export *
+  module * { export * }
+}
