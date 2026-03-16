@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import PhotosUI
 
 class ViewController: UIViewController {
 
@@ -51,6 +52,16 @@ class ViewController: UIViewController {
         return l
     }()
 
+    private let inferenceLabel: UILabel = {
+        let l = UILabel()
+        l.text = "⏱  Inference: —"
+        l.font = .systemFont(ofSize: 15, weight: .regular)
+        l.textColor = .secondaryLabel
+        l.textAlignment = .center
+        l.translatesAutoresizingMaskIntoConstraints = false
+        return l
+    }()
+
     private let selectButton: UIButton = {
         var config = UIButton.Configuration.filled()
         config.title = "Select Photo"
@@ -80,6 +91,14 @@ class ViewController: UIViewController {
         a.hidesWhenStopped = true
         a.translatesAutoresizingMaskIntoConstraints = false
         return a
+    }()
+
+    private let modelSegmentedControl: UISegmentedControl = {
+        let items = SegmentationModel.allCases.map { $0.displayName }
+        let sc = UISegmentedControl(items: items)
+        sc.selectedSegmentIndex = 0
+        sc.translatesAutoresizingMaskIntoConstraints = false
+        return sc
     }()
 
     private let originalLabel: UILabel = {
@@ -112,14 +131,37 @@ class ViewController: UIViewController {
         setupLayout()
         setupActions()
         setupManager()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "Compare",
+            style: .plain, target: self,
+            action: #selector(openBenchmark))
+    }
+
+    @objc private func openBenchmark() {
+        navigationController?.pushViewController(BenchmarkViewController(), animated: true)
     }
 
     // MARK: - Setup Manager
-    private func setupManager() {
-        do {
-            skyManager = try SkySegmentationManager()
-        } catch {
-            showAlert("Model Error", message: error.localizedDescription)
+    private func setupManager(model: SegmentationModel = .cityscapes) {
+        // Load the ~40 MB TFLite interpreter on a background thread so the main
+        // thread stays free — blocking here would hang "Pick Image" presentation
+        // and any other user interaction during model load.
+        analyzeButton.isEnabled = false
+        modelSegmentedControl.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let manager = try SkySegmentationManager(model: model)
+                DispatchQueue.main.async {
+                    self?.skyManager = manager
+                    self?.modelSegmentedControl.isEnabled = true
+                    self?.analyzeButton.isEnabled = self?.selectedImage != nil
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.modelSegmentedControl.isEnabled = true
+                    self?.showAlert("Model Error", message: error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -131,9 +173,10 @@ class ViewController: UIViewController {
         view.addSubview(scrollView)
         scrollView.addSubview(contentView)
 
-        [originalLabel, originalImageView,
+        [modelSegmentedControl,
+         originalLabel, originalImageView,
          maskedLabel, maskedImageView,
-         skyLabel, obstructionLabel,
+         skyLabel, obstructionLabel, inferenceLabel,
          selectButton, analyzeButton,
          activityIndicator].forEach { contentView.addSubview($0) }
 
@@ -151,8 +194,13 @@ class ViewController: UIViewController {
             contentView.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
             contentView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
 
+            // Model picker
+            modelSegmentedControl.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            modelSegmentedControl.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 32),
+            modelSegmentedControl.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -32),
+
             // Original label
-            originalLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            originalLabel.topAnchor.constraint(equalTo: modelSegmentedControl.bottomAnchor, constant: 16),
             originalLabel.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
 
             // Original image
@@ -181,8 +229,13 @@ class ViewController: UIViewController {
             obstructionLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             obstructionLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
 
+            // Inference time label
+            inferenceLabel.topAnchor.constraint(equalTo: obstructionLabel.bottomAnchor, constant: 6),
+            inferenceLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            inferenceLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+
             // Select button
-            selectButton.topAnchor.constraint(equalTo: obstructionLabel.bottomAnchor, constant: 24),
+            selectButton.topAnchor.constraint(equalTo: inferenceLabel.bottomAnchor, constant: 24),
             selectButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 32),
             selectButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -32),
             selectButton.heightAnchor.constraint(equalToConstant: 50),
@@ -204,13 +257,27 @@ class ViewController: UIViewController {
     private func setupActions() {
         selectButton.addTarget(self, action: #selector(selectImageTapped), for: .touchUpInside)
         analyzeButton.addTarget(self, action: #selector(analyzeTapped), for: .touchUpInside)
+        modelSegmentedControl.addTarget(self, action: #selector(modelChanged), for: .valueChanged)
     }
 
     @objc private func selectImageTapped() {
-        let picker = UIImagePickerController()
+        var config = PHPickerConfiguration()
+        config.selectionLimit = 1
+        config.filter = .images
+        let picker = PHPickerViewController(configuration: config)
         picker.delegate = self
-        picker.sourceType = .photoLibrary
         present(picker, animated: true)
+    }
+
+    @objc private func modelChanged() {
+        let model = SegmentationModel.allCases[modelSegmentedControl.selectedSegmentIndex]
+        setupManager(model: model)
+        maskedImageView.image = nil
+        skyLabel.text = "\u{1F324}\u{FE0F}  Sky Visibility: \u{2014}"
+        skyLabel.textColor = .label
+        obstructionLabel.text = "\u{1F534}  Obstructions:   \u{2014}"
+        inferenceLabel.text = "⏱  Inference: —"
+        analyzeButton.isEnabled = selectedImage != nil
     }
 
     @objc private func analyzeTapped() {
@@ -242,6 +309,7 @@ class ViewController: UIViewController {
 
         skyLabel.text         = String(format: "🌤  Sky Visibility: %.1f%%", skyPct)
         obstructionLabel.text = String(format: "🔴  Obstructions:   %.1f%%", obstPct)
+        inferenceLabel.text   = String(format: "⏱  Inference: %.0f ms", result.inferenceTimeMs)
 
         // Colour-code sky label: green ≥50%, orange 25–50%, red <25%
         switch skyPct {
@@ -270,18 +338,23 @@ class ViewController: UIViewController {
     }
 }
 
-// MARK: - UIImagePickerControllerDelegate
-extension ViewController: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-    func imagePickerController(_ picker: UIImagePickerController,
-                               didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+// MARK: - PHPickerViewControllerDelegate
+extension ViewController: PHPickerViewControllerDelegate {
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        guard let image = info[.originalImage] as? UIImage else { return }
-        selectedImage             = image
-        originalImageView.image   = image
-        maskedImageView.image     = nil
-        skyLabel.text             = "🌤  Sky Visibility: —"
-        skyLabel.textColor        = .label
-        obstructionLabel.text     = "🔴  Obstructions:   —"
-        analyzeButton.isEnabled   = true
+        guard let provider = results.first?.itemProvider,
+              provider.canLoadObject(ofClass: UIImage.self) else { return }
+        provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+            guard let image = object as? UIImage else { return }
+            DispatchQueue.main.async {
+                self?.selectedImage           = image
+                self?.originalImageView.image = image
+                self?.maskedImageView.image   = nil
+                self?.skyLabel.text           = "\u{1F324}\u{FE0F}  Sky Visibility: \u{2014}"
+                self?.skyLabel.textColor      = .label
+                self?.obstructionLabel.text   = "\u{1F534}  Obstructions:   \u{2014}"
+                self?.analyzeButton.isEnabled = true
+            }
+        }
     }
 }

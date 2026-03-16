@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import Photos
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -13,7 +14,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // Pre-warm Photos.framework + PhotosUI.framework on a background thread.
+        // PHPickerViewController / UIImagePickerController load these frameworks
+        // lazily on first use, blocking the main thread for 200-500 ms.
+        // Touching PHPhotoLibrary here forces the dynamic load before any user tap.
+        DispatchQueue.global(qos: .utility).async {
+            _ = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        }
         return true
     }
 
